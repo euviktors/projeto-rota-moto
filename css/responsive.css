@@ -1,0 +1,119 @@
+/* Responsive Rules — Mobile-First (390x844 baseline) to Desktop */
+
+@media (min-width: 640px) {
+  .hide-xs {
+    display: inline-flex !important;
+  }
+
+  .icon-btn.hide-xs {
+    display: grid !important;
+  }
+
+  .brand-sub {
+    display: block;
+  }
+
+  .metrics-grid,
+  .quick-actions-grid {
+    grid-template-columns: repeat(4, 1fr);
+  }
+
+  .form-grid.two-col {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .modal-backdrop {
+    align-items: center;
+    padding: 20px;
+  }
+
+  .modal-dialog {
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-strong);
+    padding: 20px;
+  }
+}
+
+@media (min-width: 960px) {
+  .app-shell {
+    display: grid;
+    grid-template-columns: 220px 1fr;
+    grid-template-rows: var(--header-height) 1fr;
+    grid-template-areas:
+      "header header"
+      "nav main";
+  }
+
+  .app-header {
+    grid-area: header;
+  }
+
+  .app-main {
+    grid-area: main;
+  }
+
+  .bottom-nav {
+    grid-area: nav;
+    height: auto;
+    padding: 12px 10px;
+    border-top: none;
+    border-right: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .nav-item {
+    flex-direction: row;
+    justify-content: flex-start;
+    padding: 0 14px;
+    gap: 12px;
+    border-radius: var(--radius-sm);
+    font-size: 0.88rem;
+    min-height: 46px;
+  }
+
+  .nav-item.active {
+    background-color: var(--accent-blue-soft);
+  }
+
+  .nav-item.active::before {
+    top: 8px;
+    bottom: 8px;
+    left: 0;
+    right: auto;
+    width: 3px;
+    height: auto;
+    border-radius: 0 3px 3px 0;
+  }
+
+  .tab-view {
+    padding: 24px;
+  }
+
+  .tab-view--map {
+    padding: 0;
+  }
+
+  .map-bottom-sheet {
+    left: 16px;
+    right: auto;
+    bottom: 16px;
+    width: 420px;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-strong);
+  }
+
+  .waze-speedometer,
+  .map-bottom-sheet.collapsed + .waze-speedometer {
+    left: 452px;
+    bottom: 24px;
+  }
+
+  .dashboard-columns {
+    display: grid;
+    grid-template-columns: 1.2fr 0.8fr;
+    gap: 16px;
+    align-items: start;
+  }
+}
