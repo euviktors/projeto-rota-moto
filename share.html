@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0B1017">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="description" content="Acompanhe a viagem de moto em tempo real.">
+  <title>Viagem ao vivo — FZ15 Trip</title>
+
+  <link rel="icon" type="image/svg+xml" href="./assets/icons/icon.svg">
+  <link rel="apple-touch-icon" href="./assets/icons/icon-180.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="./css/variables.css">
+  <link rel="stylesheet" href="./css/share.css">
+</head>
+<body>
+  <div id="lv-map" class="lv-map" role="region" aria-label="Mapa com a posição em tempo real"></div>
+
+  <!-- Rider status card -->
+  <section id="lv-card" class="lv-card" aria-live="polite">
+    <div class="lv-card-head">
+      <div class="lv-avatar" aria-hidden="true"><i data-lucide="bike" width="18" height="18"></i></div>
+      <div class="lv-who">
+        <div class="lv-name" id="lv-name">Viagem de moto</div>
+        <div class="lv-live" id="lv-live"><span class="lv-dot"></span><span id="lv-live-text">Conectando…</span></div>
+      </div>
+      <button id="lv-collapse" class="lv-icon-btn" type="button" aria-label="Recolher painel" title="Recolher painel">
+        <i data-lucide="chevron-up" width="18" height="18"></i>
+      </button>
+    </div>
+
+    <div class="lv-card-body" id="lv-card-body">
+      <button id="lv-status" class="lv-status tone-slate" type="button" title="Ver detalhes">
+        <span class="lv-status-icon"><i data-lucide="clock" width="16" height="16"></i></span>
+        <span class="lv-status-text">
+          <strong id="lv-status-title">Aguardando a primeira atualização</strong>
+          <span id="lv-status-sub" class="lv-status-sub"></span>
+        </span>
+      </button>
+
+      <div class="lv-where">
+        <i data-lucide="map-pin" width="15" height="15"></i>
+        <span id="lv-city">Localizando…</span>
+      </div>
+
+      <div class="lv-metrics">
+        <div class="lv-metric"><span class="lv-metric-val" id="lv-speed">--</span><span class="lv-metric-lbl">km/h</span></div>
+        <div class="lv-metric"><span class="lv-metric-val" id="lv-km">--</span><span class="lv-metric-lbl">km rodados</span></div>
+        <div class="lv-metric"><span class="lv-metric-val" id="lv-rem">--</span><span class="lv-metric-lbl">km faltam</span></div>
+        <div class="lv-metric"><span class="lv-metric-val" id="lv-eta">--</span><span class="lv-metric-lbl">chegada</span></div>
+      </div>
+      <div class="lv-next hidden" id="lv-next-row">Próxima cidade: <strong id="lv-next">--</strong></div>
+      <div class="lv-offline hidden" id="lv-stale" role="status">
+        <span class="lv-offline-icon"><i data-lucide="wifi-off" width="18" height="18"></i></span>
+        <span class="lv-offline-text">
+          <strong id="lv-stale-title">Sem sinal de internet</strong>
+          <span id="lv-stale-text"></span>
+        </span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Zoom regulator: drag the bar, or tap + / − -->
+  <div class="lv-zoom" aria-label="Zoom do mapa">
+    <button id="lv-zoom-in" class="lv-zoom-btn" type="button" title="Aproximar" aria-label="Aproximar">
+      <i data-lucide="plus" width="18" height="18"></i>
+    </button>
+    <div id="lv-zoom-track" class="lv-zoom-track" role="slider" tabindex="0" aria-label="Nível de zoom" aria-orientation="vertical">
+      <span id="lv-zoom-fill" class="lv-zoom-fill"></span>
+      <span id="lv-zoom-thumb" class="lv-zoom-thumb"></span>
+    </div>
+    <button id="lv-zoom-out" class="lv-zoom-btn" type="button" title="Afastar" aria-label="Afastar">
+      <i data-lucide="minus" width="18" height="18"></i>
+    </button>
+  </div>
+
+  <!-- Map controls -->
+  <div class="lv-rail" aria-label="Controles do mapa">
+    <button id="lv-btn-center" class="lv-rail-btn active" type="button" title="Ir para a localização exata da moto" aria-label="Ir para a localização exata da moto">
+      <i data-lucide="crosshair" width="19" height="19"></i>
+    </button>
+    <button id="lv-btn-fit" class="lv-rail-btn" type="button" title="Tela cheia na localização da moto" aria-label="Tela cheia na localização da moto">
+      <i data-lucide="maximize-2" width="19" height="19"></i>
+    </button>
+    <button id="lv-btn-timeline" class="lv-rail-btn" type="button" title="Paradas e atualizações" aria-label="Paradas e atualizações">
+      <i data-lucide="history" width="19" height="19"></i>
+      <span id="lv-timeline-count" class="lv-rail-count hidden">0</span>
+    </button>
+    <button id="lv-btn-alerts" class="lv-rail-btn" type="button" title="Receber avisos das paradas" aria-label="Receber avisos das paradas">
+      <i data-lucide="bell" width="19" height="19"></i>
+    </button>
+  </div>
+
+  <!-- Exit button, only visible in full-screen focus mode -->
+  <button id="lv-exit-focus" class="lv-exit-focus" type="button" title="Sair da tela cheia" aria-label="Sair da tela cheia">
+    <i data-lucide="minimize-2" width="17" height="17"></i>
+    <span>Sair</span>
+  </button>
+
+  <!-- Timeline drawer -->
+  <section id="lv-timeline" class="lv-timeline" aria-label="Paradas e atualizações" aria-hidden="true">
+    <div class="lv-timeline-head">
+      <strong>Paradas e atualizações</strong>
+      <button id="lv-timeline-close" class="lv-icon-btn" type="button" aria-label="Fechar">
+        <i data-lucide="x" width="18" height="18"></i>
+      </button>
+    </div>
+    <ol id="lv-timeline-list" class="lv-timeline-list"></ol>
+  </section>
+
+  <!-- Interactive event screen ("Abastecendo a moto em …") -->
+  <div id="lv-event" class="lv-event-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="lv-event-title">
+    <div class="lv-event-card">
+      <div id="lv-event-icon" class="lv-event-icon tone-amber"><i data-lucide="fuel" width="34" height="34"></i></div>
+      <div id="lv-event-kicker" class="lv-event-kicker">Agora</div>
+      <h2 id="lv-event-title" class="lv-event-title">Abastecendo a moto</h2>
+      <div id="lv-event-place" class="lv-event-place"></div>
+      <div id="lv-event-time" class="lv-event-time"></div>
+      <div id="lv-event-note" class="lv-event-note hidden"></div>
+      <div class="lv-event-actions">
+        <button id="lv-event-map" class="lv-btn lv-btn-secondary" type="button">
+          <i data-lucide="map-pin" width="16" height="16"></i> Ver no mapa
+        </button>
+        <button id="lv-event-ok" class="lv-btn lv-btn-primary" type="button">Ok, entendi</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Invalid link / loading screen -->
+  <div id="lv-screen" class="lv-screen">
+    <div class="lv-screen-box">
+      <div class="lv-avatar lv-avatar-lg" aria-hidden="true"><i data-lucide="radio" width="26" height="26"></i></div>
+      <strong id="lv-screen-title">Abrindo a viagem ao vivo…</strong>
+      <span id="lv-screen-text" class="lv-muted">Conectando ao mapa em tempo real.</span>
+    </div>
+  </div>
+
+  <div id="lv-toasts" class="lv-toasts" aria-live="polite"></div>
+
+  <script src="./vendor/leaflet/leaflet.js"></script>
+  <script src="./vendor/lucide/lucide.min.js"></script>
+  <script type="module" src="./js/share-viewer.js"></script>
+</body>
+</html>

@@ -135,6 +135,37 @@ node --test tests/run-tests.mjs
 
 ---
 
+## Compartilhar rota ao vivo
+
+Toque no ícone de **antena** no cabeçalho → informe seu nome → **Gerar link e começar**. Envie o link (WhatsApp, "Enviar…" ou copiar) para quem vai acompanhar.
+
+**Quem recebe o link** abre `share.html`: só o mapa em tela cheia, com a posição da moto em tempo real, o caminho já percorrido, a rota planejada (tracejada), a cidade atual, a velocidade, os km rodados e restantes e a previsão de chegada.
+
+**Controles de quem acompanha:** regulador de zoom (barra vertical para arrastar, com + e −); **mira**, que leva o mapa até a posição exata da moto e passa a segui-la; **tela cheia**, que dá zoom na moto e esconde o painel e os botões, deixando só o mapa (no iPhone as barras do Safari continuam visíveis); histórico de paradas; e avisos do navegador.
+
+**Avisos de parada:** quando você marca uma parada, aparece na hora uma tela para quem acompanha, como **"Abastecendo a moto em Posto X • Gandu – BA"** ou **"Parou pra comer em Restaurante Y"**. A parada pode ser marcada de três formas:
+- pelos botões rápidos da janela *Rota ao vivo* (Abastecendo, Parei pra comer, Descansando, Parada rápida, De volta à estrada);
+- pelo botão **Parada** do app (motivo Abastecimento, Alimentação etc.);
+- ao **registrar um abastecimento**.
+
+O nome do posto ou do restaurante aparece quando você está a até ~350 m de um deles no mapa. Quando a moto volta a andar, quem acompanha recebe "voltou pra estrada depois de X min parado". Há também um histórico de paradas, e quem acompanha pode ativar avisos do navegador.
+
+**Como funciona por dentro**
+- O app é estático (sem servidor próprio). As atualizações são enviadas por **MQTT sobre WebSocket** a dois servidores públicos e gratuitos ao mesmo tempo (HiveMQ e EMQX), sem cadastro. Cada envio é uma mensagem *retida*: quem abre o link mais tarde já recebe o estado atual, o trajeto e as paradas.
+- **Criptografia de ponta a ponta (AES-GCM):** a chave fica só no `#fragmento` do link, que o navegador nunca envia a servidor nenhum. Os servidores só veem conteúdo cifrado.
+- **Frequência:** em movimento, uma atualização a cada ~45 s (depois de andar 150 m). Parado, uma a cada 2 min. Mudanças de status são enviadas na hora.
+- **Sem sinal de internet:** o app mantém a conexão com os servidores aberta e registra um "último desejo" (*last will* do MQTT). Se o celular perder o sinal, o próprio servidor percebe em até ~45 s e avisa quem acompanha: aparece **"Russo está sem sinal de internet. Assim que o sinal voltar, a gente te atualiza"**, com a última posição conhecida e a moto apagada no mapa. Enquanto isso, o app continua gravando o trajeto e as paradas (com o horário real) e tenta enviar pelo menos uma vez por minuto, ou na hora em que o sinal voltar. Quando reconecta, quem acompanha recebe "O sinal voltou!", o trajeto completo e as paradas feitas sem sinal.
+- **Cidade:** obtida pelo Nominatim (OpenStreetMap). Sem internet, usa a cidade mais próxima do roteiro ("Perto de X").
+- **Parar de compartilhar** encerra o link: quem acompanha vê "Compartilhamento encerrado" e a posição deixa de aparecer.
+- Posições do **Modo de Simulação nunca são compartilhadas**.
+
+**Limitações:**
+- Para a posição atualizar, o FZ15 Trip precisa estar **aberto na tela**. O iOS pausa o GPS de apps web em segundo plano (por exemplo, com o Apple Maps na frente).
+- Os servidores MQTT públicos são gratuitos e sem garantia de disponibilidade. Por isso são usados dois ao mesmo tempo.
+- *(O ntfy.sh foi a primeira opção, mas desde 16/12/2026 ele bloqueia envios feitos por páginas web.)*
+
+---
+
 ## Como funcionam os serviços de mapas
 
 - **Leaflet.js + OpenStreetMap (OSM):** renderização interativa do mapa com atribuição visível aos colaboradores do OSM.

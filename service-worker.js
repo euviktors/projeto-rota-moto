@@ -1,13 +1,15 @@
-const CACHE_VERSION = 'fz15-roadtrip-v15';
+const CACHE_VERSION = 'fz15-roadtrip-v20';
 const APP_SHELL = [
   './',
   './index.html',
+  './share.html',
   './offline.html',
   './manifest.json',
   './css/variables.css',
   './css/global.css',
   './css/components.css',
   './css/responsive.css',
+  './css/share.css',
   './vendor/leaflet/leaflet.css',
   './vendor/leaflet/leaflet.js',
   './vendor/leaflet/images/marker-icon.png',
@@ -30,6 +32,9 @@ const APP_SHELL = [
   './js/navigation.js',
   './js/offline.js',
   './js/hub-ui.js',
+  './js/live-share.js',
+  './js/mqtt-lite.js',
+  './js/share-viewer.js',
   './data/itinerary.json',
   './assets/icons/icon.svg',
   './assets/icons/icon-180.png',
