@@ -1346,3 +1346,72 @@
   justify-content: space-between;
   gap: 10px;
 }
+
+/* ---------- Live route sharing ---------- */
+.live-share-btn { position: relative; }
+.live-share-dot {
+  display: none;
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background-color: var(--accent-red);
+  border: 2px solid var(--bg-primary);
+  animation: live-share-blink 1.6s ease-in-out infinite;
+}
+.live-share-btn.is-live {
+  background-color: var(--accent-red-soft);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: var(--accent-red);
+}
+.live-share-btn.is-live .live-share-dot { display: block; }
+.live-share-btn.has-error .live-share-dot { background-color: var(--accent-amber); }
+@keyframes live-share-blink { 50% { opacity: 0.35; } }
+
+.live-share-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+.live-share-status strong { color: var(--text-primary); }
+
+.live-share-link-row { display: flex; gap: 8px; }
+.live-share-link-row .form-input { flex: 1; min-width: 0; font-size: 0.78rem; font-family: var(--font-mono); }
+
+.live-status-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+.live-status-btn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 52px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-weight: 600;
+  font-size: 0.86rem;
+  text-align: left;
+  transition: background-color var(--ease-fast), border-color var(--ease-fast);
+}
+.live-status-btn:hover { background-color: var(--bg-surface-hover); }
+.live-status-btn svg { flex-shrink: 0; }
+.live-status-btn.active {
+  background-color: var(--accent-blue-soft);
+  border-color: var(--accent-blue);
+}
+.live-status-btn--wide { grid-column: 1 / -1; justify-content: center; }
+
+@media (prefers-reduced-motion: reduce) {
+  .live-share-dot { animation: none; }
+}
+.live-moto-icon { display: inline-grid; color: currentColor; --moto-accent: var(--accent-blue); }
+.live-moto-icon svg { width: 28px; height: 19px; }

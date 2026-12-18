@@ -735,3 +735,267 @@ test('computeLiveTravelSpeed switches from 80 km/h planned ref to real speed whe
   // 100 km remaining at 100 km/h = 60 minutes after 20:00 -> 21:00
   assert.equal(ubaitaba.etaDate.getTime(), anchorNow.getTime() + 60 * 60000);
 });
+
+/* ---------------- Live route sharing ---------------- */
+
+import {
+  buildSharePayload,
+  buildShareUrl,
+  decryptPayload,
+  deriveShareStatus,
+  downsampleTrail,
+  encryptPayload,
+  findPlaceNearby,
+  generateShareKey,
+  appendShareEvents,
+  generateShareTopic,
+  LIVE_SHARE_DEFAULTS,
+  LiveShareManager,
+  MqttRelay,
+  parseShareFragment,
+  payloadEventSignature,
+  SHARE_STATUS,
+  shareTopicPath,
+  shouldPublish
+} from '../js/live-share.js';
+
+test('Live share: link carries topic and key only in the #fragment, and round-trips', () => {
+  const topic = generateShareTopic();
+  const key = generateShareKey();
+  assert.match(topic, /^fz15-[a-z0-9]{22}$/);
+  const url = buildShareUrl('https://user.github.io/projeto-rota-moto/index.html?x=1', { topic, key });
+  const u = new URL(url);
+  assert.equal(u.pathname, '/projeto-rota-moto/share.html');
+  assert.equal(u.search, '');
+  const parsed = parseShareFragment(u.hash);
+  assert.deepEqual(parsed, { topic, key });
+  assert.equal(shareTopicPath(topic), `fz15trip/v1/${topic}`);
+  assert.ok(LIVE_SHARE_DEFAULTS.brokers.every((b) => b.startsWith('wss://')));
+  assert.equal(parseShareFragment('#s=bad topic!&k=x'), null);
+  assert.equal(parseShareFragment(''), null);
+});
+
+test('Live share: AES-GCM encryption round-trips and rejects the wrong key', async () => {
+  const key = generateShareKey();
+  const msg = { v: 1, st: 'refuel', c: 'Gandu – BA' };
+  const enc = await encryptPayload(msg, key);
+  assert.ok(enc.startsWith('e1.'));
+  assert.ok(!enc.includes('Gandu'));
+  assert.deepEqual(await decryptPayload(enc, key), msg);
+  assert.equal(await decryptPayload(enc, generateShareKey()), null);
+  assert.equal(await decryptPayload('hello', key), null);
+});
+
+test('Live share: status comes from the active stop (refuel/food) or a manual status', () => {
+  const trip = createInitialTripState(DEFAULT_CONFIG);
+  assert.equal(deriveShareStatus(trip).status, SHARE_STATUS.WAITING);
+  assert.equal(deriveShareStatus(trip, { reasonId: 'food', since: 1 }).status, SHARE_STATUS.FOOD);
+  trip.status = TRIP_STATUS.IN_PROGRESS;
+  assert.equal(deriveShareStatus(trip).status, SHARE_STATUS.MOVING);
+  trip.status = TRIP_STATUS.PAUSED;
+  trip.activeStop = { reasonId: 'refuel', startedAt: '2026-12-18T17:00:00.000Z', note: 'Posto BR' };
+  const s = deriveShareStatus(trip);
+  assert.equal(s.status, SHARE_STATUS.REFUEL);
+  assert.equal(s.note, 'Posto BR');
+  trip.activeStop = null;
+  trip.status = TRIP_STATUS.COMPLETED;
+  assert.equal(deriveShareStatus(trip).status, SHARE_STATUS.COMPLETED);
+});
+
+test('Live share: payload, trail downsampling and nearby place', () => {
+  const pts = Array.from({ length: 100 }, (_, i) => ({ lat: -14 + i * 0.001, lon: -39.2, timestamp: i }));
+  const trail = downsampleTrail(pts, 24);
+  assert.equal(trail.length, 24);
+  assert.deepEqual(trail[23], [-14 + 99 * 0.001, -39.2].map((n) => Math.round(n * 1e5) / 1e5));
+
+  assert.equal(findPlaceNearby(-13.5, -39.4, [{ name: 'Posto Longe', lat: -13.6, lon: -39.4 }, { name: 'Posto Aqui', lat: -13.5005, lon: -39.4 }]), 'Posto Aqui');
+  assert.equal(findPlaceNearby(-13.5, -39.4, [{ name: 'Posto Longe', lat: -13.6, lon: -39.4 }]), null);
+
+  const trip = createInitialTripState(DEFAULT_CONFIG);
+  trip.status = TRIP_STATUS.PAUSED;
+  trip.activeStop = { reasonId: 'refuel', startedAt: '2026-12-18T17:00:00.000Z' };
+  trip.lastFix = { lat: -13.123456789, lon: -39.98765432, accuracy: 8.4, timestamp: 1000 };
+  const p = buildSharePayload({ trip, riderName: 'Viktor', city: 'Gandu – BA', place: 'Posto X', trail, now: 5 });
+  assert.equal(p.st, SHARE_STATUS.REFUEL);
+  assert.equal(p.lat, -13.12346);
+  assert.equal(p.spd, 0);
+  assert.equal(p.c, 'Gandu – BA');
+  assert.equal(p.pl, 'Posto X');
+  assert.equal(p.si, Date.parse('2026-12-18T17:00:00.000Z'));
+  assert.ok(JSON.stringify(p).length < 2500, 'fits comfortably in one ntfy message');
+});
+
+test('Live share: publish throttling sends events now and positions every 45 s / 150 m', () => {
+  const base = { st: SHARE_STATUS.MOVING, si: null, rf: null, lat: -14, lon: -39 };
+  const last = { sentAt: 0, lat: -14, lon: -39, signature: payloadEventSignature(base) };
+  assert.equal(shouldPublish({ payload: base, last: null, now: 1 }), true);
+  // Moved far but too soon
+  assert.equal(shouldPublish({ payload: { ...base, lat: -14.01 }, last, now: 30_000 }), false);
+  // Moved far, interval passed
+  assert.equal(shouldPublish({ payload: { ...base, lat: -14.01 }, last, now: 46_000 }), true);
+  // Interval passed but barely moved (~55 m)
+  assert.equal(shouldPublish({ payload: { ...base, lat: -14.0005 }, last, now: 46_000 }), false);
+  // Heartbeat
+  assert.equal(shouldPublish({ payload: base, last, now: 300_001 }), true);
+  // Status change (refuel) goes out after the short event gap
+  const refuel = { ...base, st: SHARE_STATUS.REFUEL, si: 50 };
+  assert.equal(shouldPublish({ payload: refuel, last, now: 1_000 }), false);
+  assert.equal(shouldPublish({ payload: refuel, last, now: 3_500 }), true);
+  // Error backoff blocks everything
+  assert.equal(shouldPublish({ payload: refuel, last, now: 3_500, blockedUntil: 20_000 }), false);
+});
+
+test('Live share: follower timeline logs stops, back-on-road duration and refuels', () => {
+  const t0 = 1_000_000;
+  const moving = { st: SHARE_STATUS.MOVING, si: null, t: t0, c: 'Ubaitaba – BA', rf: null };
+  let ev = appendShareEvents([], null, moving);
+  assert.equal(ev.length, 0);
+  const prev1 = { st: moving.st, si: null, rfKey: null };
+  const food = { st: SHARE_STATUS.FOOD, si: t0 + 60_000, t: t0 + 61_000, c: 'Gandu – BA', pl: 'Restaurante X', no: '', rf: null };
+  ev = appendShareEvents(ev, prev1, food);
+  assert.deepEqual(ev.map((e) => e.s), ['food']);
+  assert.equal(ev[0].pl, 'Restaurante X');
+  const prev2 = { st: food.st, si: food.si, rfKey: null };
+  const back = { st: SHARE_STATUS.MOVING, si: null, t: t0 + 60_000 + 20 * 60_000, c: 'Gandu – BA', rf: { id: 'r1', s: 'Posto Y', l: 6.5, at: t0 + 30 * 60_000 } };
+  ev = appendShareEvents(ev, prev2, back);
+  assert.deepEqual(ev.map((e) => e.s), ['food', 'moving', 'refueled']);
+  assert.equal(ev[1].d, 20 * 60_000);
+  assert.equal(ev[2].pl, 'Posto Y');
+  // Re-sending the same state adds nothing
+  const prev3 = { st: back.st, si: null, rfKey: 'r1' };
+  assert.equal(appendShareEvents(ev, prev3, back).length, 3);
+});
+
+test('Live share: manager publishes encrypted retained updates and retries after errors', async () => {
+  const store = new Map();
+  const ls = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
+  const sent = [];
+  let fail = false;
+  const relay = {
+    publish: async (topicPath, body) => {
+      if (fail) throw new Error('Sem conexão');
+      sent.push({ topicPath, body });
+      return 2;
+    },
+    close: () => {}
+  };
+  const fetchImpl = async () => ({ ok: true, json: async () => ({ address: { town: 'Gandu', 'ISO3166-2-lvl4': 'BR-BA' } }) });
+  const mgr = new LiveShareManager({ storageImpl: ls, fetchImpl, relay });
+  const session = mgr.start({ riderName: 'Viktor' });
+  assert.ok(mgr.isActive());
+
+  const trip = createInitialTripState(DEFAULT_CONFIG);
+  trip.status = TRIP_STATUS.IN_PROGRESS;
+  trip.lastFix = { lat: -13.74, lon: -39.47, timestamp: Date.now() };
+  assert.equal(await mgr.pump({ trip, waypoints: [] }), true);
+
+  trip.status = TRIP_STATUS.PAUSED;
+  trip.activeStop = { reasonId: 'refuel', startedAt: new Date().toISOString() };
+  trip.lastFix = { lat: -13.75, lon: -39.48, timestamp: Date.now() };
+  mgr.session.last.sentAt -= 10_000;
+  const trackPoints = [
+    { lat: -14.0, lon: -39.3, timestamp: Date.now() },
+    { lat: -13.75, lon: -39.48, timestamp: Date.now() }
+  ];
+  assert.equal(await mgr.pump({ trip, trackPoints, stations: [{ name: 'Posto Gandu', lat: -13.7501, lon: -39.4801 }], waypoints: [] }), true);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].topicPath, `fz15trip/v1/${session.topic}`);
+  const msg = await decryptPayload(sent[1].body, session.key);
+  assert.equal(msg.st, 'refuel');
+  assert.equal(msg.c, 'Gandu – BA');
+  assert.equal(msg.pl, 'Posto Gandu');
+  assert.equal(msg.n, 'Viktor');
+  assert.equal(msg.tr.length, 2);
+  assert.deepEqual(msg.ev.map((e) => e.s), ['refuel']);
+
+  // Same state right after: nothing new to send.
+  assert.equal(await mgr.pump({ trip, waypoints: [] }), false);
+
+  // Network error: recorded, retried later, event not lost.
+  trip.activeStop = null;
+  trip.status = TRIP_STATUS.IN_PROGRESS;
+  mgr.session.last.sentAt -= 10_000;
+  fail = true;
+  assert.equal(await mgr.pump({ trip, waypoints: [] }), false);
+  assert.ok(mgr.getStatusInfo().lastError);
+  assert.ok(mgr.blockedUntil > Date.now());
+  fail = false;
+  mgr.clearBackoff();
+  assert.equal(await mgr.pump({ trip, waypoints: [] }), true);
+  const back = await decryptPayload(sent[sent.length - 1].body, session.key);
+  assert.deepEqual(back.ev.map((e) => e.s), ['refuel', 'moving']);
+
+  // Stop sends an "end" message without coordinates and forgets the session.
+  await mgr.stop();
+  assert.equal(mgr.isActive(), false);
+  const end = await decryptPayload(sent[sent.length - 1].body, session.key);
+  assert.equal(end.k, 'end');
+  assert.equal(end.lat, undefined);
+  assert.ok(end.ev.every((e) => e.lat === undefined));
+  assert.equal(store.size, 0);
+});
+
+test('Live share: stops made with no signal are delivered later with their real times', async () => {
+  const store = new Map();
+  const ls = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
+  const sent = [];
+  let offline = false;
+  const relay = { publish: async (t, body) => { if (offline) throw new Error('Sem conexão'); sent.push(body); }, close: async () => {} };
+  const mgr = new LiveShareManager({ storageImpl: ls, relay, fetchImpl: async () => ({ ok: false }) });
+  const session = mgr.start({ riderName: 'Russo' });
+  const wps = [{ name: 'Gandu – BA', lat: -13.744, lon: -39.486 }];
+
+  const trip = createInitialTripState(DEFAULT_CONFIG);
+  trip.status = TRIP_STATUS.IN_PROGRESS;
+  trip.lastFix = { lat: -13.74, lon: -39.48, timestamp: Date.now() };
+  assert.equal(await mgr.pump({ trip, waypoints: wps }), true);
+
+  // Signal lost: stop to eat, then ride on, all offline.
+  offline = true;
+  const stopAt = new Date(Date.now() - 20 * 60_000).toISOString();
+  trip.status = TRIP_STATUS.PAUSED;
+  trip.activeStop = { reasonId: 'food', startedAt: stopAt };
+  mgr.session.last.sentAt -= 10_000;
+  assert.equal(await mgr.pump({ trip, waypoints: wps, foodPlaces: [{ name: 'Restaurante Z', lat: -13.7401, lon: -39.4801 }] }), false);
+  trip.status = TRIP_STATUS.IN_PROGRESS;
+  trip.activeStop = null;
+  mgr.clearBackoff();
+  assert.equal(await mgr.pump({ trip, waypoints: wps }), false);
+
+  // Signal back: one send carries the whole story.
+  offline = false;
+  mgr.clearBackoff();
+  assert.equal(await mgr.pump({ trip, waypoints: wps }), true);
+  const msg = await decryptPayload(sent[sent.length - 1], session.key);
+  assert.deepEqual(msg.ev.map((e) => e.s), ['food', 'moving']);
+  assert.equal(msg.ev[0].at, Date.parse(stopAt));
+  assert.equal(msg.ev[0].pl, 'Restaurante Z');
+  assert.equal(msg.ev[0].c, 'Gandu – BA');
+});
+
+test('Live share: relay registers an encrypted "offline" last will and announces "online"', async () => {
+  const made = [];
+  class FakeClient {
+    constructor(url) { this.url = url; this.connected = false; this.published = []; made.push(this); }
+    async connect({ will }) { this.will = will; this.connected = true; }
+    async publish(topic, payload, opts) { this.published.push({ topic, payload, opts }); }
+    close() { this.connected = false; }
+  }
+  const key = generateShareKey();
+  const relay = new MqttRelay(['wss://a', 'wss://b'], {
+    ClientImpl: FakeClient,
+    presenceTopic: 'fz15trip/v1/x/p',
+    makePresence: (on) => encryptPayload({ v: 1, k: 'p', on, t: 1 }, key)
+  });
+  assert.equal(await relay.publish('fz15trip/v1/x', 'e1.state'), 2);
+  for (const c of made) {
+    assert.equal(c.will.topic, 'fz15trip/v1/x/p');
+    assert.equal(c.will.retain, true);
+    assert.equal((await decryptPayload(c.will.payload, key)).on, false);
+    assert.equal((await decryptPayload(c.published[0].payload, key)).on, true);
+    assert.deepEqual(c.published[1], { topic: 'fz15trip/v1/x', payload: 'e1.state', opts: { retain: true, qos: 1 } });
+  }
+  await relay.close();
+  // Clean goodbye clears the presence flag (empty retained message).
+  assert.ok(made.every((c) => c.published.some((p) => p.topic === 'fz15trip/v1/x/p' && p.payload === '')));
+});

@@ -12,6 +12,14 @@ import {
 } from './fuel.js';
 import { GeolocationManager, SimulationController } from './geolocation.js';
 import { renderOfflinePrepHtml, renderRoutesHubHtml } from './hub-ui.js';
+import {
+  deriveShareStatus,
+  LIVE_SHARE_NAME_KEY,
+  LiveShareManager,
+  motoSvg,
+  SHARE_STATUS,
+  SHARE_STATUS_COPY
+} from './live-share.js';
 import { TripMapController } from './map.js';
 import {
   buildDynamicNavigationUrls,
@@ -107,6 +115,7 @@ let mapController = null;
 let geoManager = null;
 let simController = null;
 let timerInterval = null;
+let liveShare = null;
 
 /* ---------------- Toast & Modal Helpers ---------------- */
 
@@ -1512,12 +1521,282 @@ function renderAll() {
   if (appState.activeTab === 'route') renderRouteAndPlanner(snap);
   if (appState.activeTab === 'fuel') renderFuelAndStations(snap);
   if (appState.activeTab === 'history') renderHistoryView(snap);
+  renderLiveShareButton();
   refreshIcons();
+  pumpLiveShare(snap);
 }
 
 function persistAndRender() {
   storage.saveTripState(tripManager.getState());
   renderAll();
+}
+
+/* ---------------- Live route sharing ---------------- */
+
+const LIVE_QUICK_STATUSES = [
+  { reasonId: 'refuel', icon: 'fuel', label: 'Abastecendo' },
+  { reasonId: 'food', icon: 'utensils', label: 'Parei pra comer' },
+  { reasonId: 'rest', icon: 'coffee', label: 'Descansando' },
+  { reasonId: 'bathroom', icon: 'pause-circle', label: 'Parada rápida' }
+];
+
+/** Sends position/status to followers when due (throttling lives in LiveShareManager). */
+function pumpLiveShare(snap, { force = false } = {}) {
+  if (!liveShare?.isActive() || !snap) return;
+  // Never broadcast simulated positions to family and friends.
+  if (appState.simEnabled) return;
+  const trip = snap.trip;
+  if (
+    liveShare.getManualStop() &&
+    (trip.status === TRIP_STATUS.IN_PROGRESS || trip.status === TRIP_STATUS.PAUSED)
+  ) {
+    liveShare.setManualStop(null);
+  }
+  liveShare.pump(
+    {
+      trip,
+      trackPoints: appState.trackPoints,
+      stations: appState.stations,
+      foodPlaces: appState.foodPlaces,
+      waypoints: appState.waypoints,
+      coveredKm: trip.status === TRIP_STATUS.NOT_STARTED ? null : snap.effectiveCoveredKm,
+      remainingKm: snap.remainingKm,
+      // Before departure the ETA/next city are only plans: don't show them as live data.
+      nextName:
+        trip.status === TRIP_STATUS.IN_PROGRESS || trip.status === TRIP_STATUS.PAUSED
+          ? snap.nextWp?.name || snap.nextWp?.shortName || null
+          : null,
+      eta:
+        trip.status === TRIP_STATUS.IN_PROGRESS || trip.status === TRIP_STATUS.PAUSED
+          ? snap.etaArrival
+          : null
+    },
+    { force }
+  );
+}
+
+function renderLiveShareButton() {
+  const btn = document.getElementById('btn-open-share');
+  if (!btn || !liveShare) return;
+  const info = liveShare.getStatusInfo();
+  btn.classList.toggle('is-live', info.active);
+  btn.classList.toggle('has-error', info.active && Boolean(info.lastError));
+  btn.title = info.active ? 'Compartilhando rota ao vivo' : 'Compartilhar rota ao vivo';
+}
+
+function liveShareStatusHtml() {
+  const info = liveShare.getStatusInfo();
+  if (appState.simEnabled) {
+    return `<i data-lucide="alert-triangle" class="text-amber" width="15" height="15"></i>
+      <span>Envio pausado: o Modo de Simulação está ativo (posições simuladas não são compartilhadas).</span>`;
+  }
+  if (info.lastError) {
+    return `<i data-lucide="wifi-off" class="text-amber" width="15" height="15"></i>
+      <span><strong>Sem internet agora.</strong> Sua posição e suas paradas continuam sendo registradas e são enviadas assim que o sinal voltar (tentando a cada minuto). Quem acompanha vê sua última posição com o aviso “sem sinal”.${
+        info.lastSentAt ? ` Último envio às ${formatClock(new Date(info.lastSentAt))}.` : ''
+      }</span>`;
+  }
+  if (!info.lastSentAt) {
+    return `<i data-lucide="loader" width="15" height="15"></i>
+      <span>Enviando a primeira posição…</span>`;
+  }
+  return `<i data-lucide="check-circle" class="text-green" width="15" height="15"></i>
+    <span>Última atualização enviada às <strong>${formatClock(new Date(info.lastSentAt))}</strong>${
+      info.lastCity ? ` em <strong>${escapeHtml(info.lastCity)}</strong>` : ''
+    } • ${info.sentCount} envio${info.sentCount === 1 ? '' : 's'}</span>`;
+}
+
+function refreshLiveShareModalStatus() {
+  const el = document.getElementById('live-share-status');
+  if (el && liveShare?.isActive()) {
+    el.innerHTML = liveShareStatusHtml();
+    refreshIcons();
+  }
+}
+
+function setLiveQuickStatus(reasonId) {
+  const trip = tripManager.getState();
+  const current = deriveShareStatus(trip, liveShare.getManualStop()).status;
+  if (current === reasonId) {
+    // Already showing this status: just re-send it.
+    pumpLiveShare(getComputedSnapshot(), { force: true });
+    showToast('Status reenviado para quem acompanha.', 'blue', 2500);
+    return;
+  }
+  try {
+    if (reasonId === 'moving') {
+      if (trip.status === TRIP_STATUS.PAUSED) tripManager.resumeTrip();
+      liveShare.setManualStop(null);
+    } else if (trip.status === TRIP_STATUS.IN_PROGRESS || trip.status === TRIP_STATUS.PAUSED) {
+      if (trip.status === TRIP_STATUS.PAUSED) tripManager.resumeTrip();
+      tripManager.confirmStop({
+        reasonId,
+        lat: trip.lastFix?.lat ?? null,
+        lon: trip.lastFix?.lon ?? null
+      });
+    } else {
+      // Trip not started / finished: status exists only for followers.
+      liveShare.setManualStop(reasonId);
+    }
+  } catch (err) {
+    showToast(err.message, 'red');
+    return;
+  }
+  persistAndRender();
+  pumpLiveShare(getComputedSnapshot(), { force: true });
+  const label = reasonId === 'moving' ? 'De volta à estrada' : SHARE_STATUS_COPY[deriveShareStatus(tripManager.getState(), liveShare.getManualStop()).status]?.title;
+  showToast(`Quem acompanha vai ver: “${label}”.`, 'green');
+  openLiveShareModal();
+}
+
+function openLiveShareModal() {
+  if (!liveShare) return;
+
+  if (!liveShare.isActive()) {
+    const savedName = localStorage.getItem(LIVE_SHARE_NAME_KEY) || '';
+    openModal(
+      'Compartilhar rota ao vivo',
+      `
+      <form id="form-live-share" class="form-grid">
+        <div class="banner banner-blue">
+          <i data-lucide="radio"></i>
+          <span>Gere um link para família e amigos acompanharem <strong>em tempo real</strong>: o mapa em tela cheia com onde você está, a cidade, o caminho feito e as paradas (abastecendo, comendo…).</span>
+        </div>
+        <div class="form-field">
+          <label class="form-label" for="live-share-name">Seu nome (aparece para quem acompanha)</label>
+          <input id="live-share-name" class="form-input" type="text" maxlength="40" placeholder="Ex.: Viktor" value="${escapeHtml(savedName)}">
+        </div>
+        <button class="btn btn-lg btn-primary" type="submit">
+          <i data-lucide="link" width="17" height="17"></i>
+          Gerar link e começar
+        </button>
+        <div class="banner banner-amber">
+          <i data-lucide="smartphone"></i>
+          <span>Para a posição atualizar, mantenha o FZ15 Trip <strong>aberto na tela</strong>. O iPhone pausa o GPS de apps web em segundo plano (por exemplo, com o Apple Maps na frente). Sem sinal, o envio volta sozinho quando a internet voltar.</span>
+        </div>
+        <p class="text-muted" style="font-size:0.74rem;margin:0;">
+          Privacidade: os dados são criptografados no seu celular antes de sair. Os servidores públicos de entrega (HiveMQ e EMQX) só veem o conteúdo cifrado, e só quem tem o link consegue ler. Ao parar de compartilhar, o link deixa de mostrar sua posição.
+        </p>
+      </form>
+      `,
+      (body) => {
+        body.querySelector('#form-live-share')?.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const name = body.querySelector('#live-share-name').value.trim();
+          localStorage.setItem(LIVE_SHARE_NAME_KEY, name);
+          liveShare.start({ riderName: name });
+          if (!tripManager.getState().lastFix && !appState.simEnabled) {
+            geoManager?.getCurrentPositionOnce(7000);
+          }
+          renderAll();
+          showToast('Compartilhamento ao vivo ativado! Envie o link para quem vai acompanhar.', 'green');
+          openLiveShareModal();
+        });
+      }
+    );
+    return;
+  }
+
+  const url = liveShare.getShareUrl(window.location.href);
+  const session = liveShare.getSession();
+  const trip = tripManager.getState();
+  const current = deriveShareStatus(trip, liveShare.getManualStop()).status;
+  const shareText = `${session.riderName ? `${session.riderName} está` : 'Estou'} compartilhando a viagem de moto ao vivo. Acompanhe por aqui:`;
+
+  openModal(
+    'Rota ao vivo',
+    `
+    <div class="form-grid">
+      <div id="live-share-status" class="live-share-status">${liveShareStatusHtml()}</div>
+
+      <div class="form-field">
+        <label class="form-label" for="live-share-url">Link para quem vai acompanhar</label>
+        <div class="live-share-link-row">
+          <input id="live-share-url" class="form-input" type="text" readonly value="${escapeHtml(url)}">
+          <button id="btn-live-copy" class="btn btn-secondary" type="button" title="Copiar link">
+            <i data-lucide="copy" width="16" height="16"></i>
+          </button>
+        </div>
+      </div>
+      <div class="action-row" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <a id="btn-live-whatsapp" class="btn btn-success" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(`${shareText} ${url}`)}">
+          <i data-lucide="message-circle" width="16" height="16"></i> WhatsApp
+        </a>
+        <button id="btn-live-native" class="btn btn-secondary" type="button">
+          <i data-lucide="share-2" width="16" height="16"></i> Enviar…
+        </button>
+      </div>
+
+      <div class="section-header" style="margin-top:6px;">
+        <div>
+          <div class="section-title" style="font-size:0.95rem;">Avisar quem acompanha</div>
+          <div class="section-subtitle">Aparece na hora na tela de quem tem o link.</div>
+        </div>
+      </div>
+      <div class="live-status-grid">
+        ${LIVE_QUICK_STATUSES.map(
+          (s) => `
+          <button class="live-status-btn ${current === s.reasonId ? 'active' : ''}" type="button" data-live-status="${s.reasonId}">
+            <i data-lucide="${s.icon}" width="18" height="18"></i>
+            <span>${escapeHtml(s.label)}</span>
+          </button>`
+        ).join('')}
+        <button class="live-status-btn live-status-btn--wide ${current === SHARE_STATUS.MOVING ? 'active' : ''}" type="button" data-live-status="moving">
+          <span class="live-moto-icon">${motoSvg()}</span>
+          <span>De volta à estrada</span>
+        </button>
+      </div>
+      <p class="text-muted" style="font-size:0.74rem;margin:0;">
+        Também é enviado automaticamente quando você usa <strong>Parada</strong> no app (motivo Abastecimento, Alimentação…) ou registra um abastecimento.
+      </p>
+
+      <button id="btn-live-send-now" class="btn btn-secondary" type="button">
+        <i data-lucide="send" width="16" height="16"></i> Enviar minha posição agora
+      </button>
+      <button id="btn-live-stop" class="btn btn-danger" type="button">
+        <i data-lucide="square" width="16" height="16"></i> Parar de compartilhar
+      </button>
+    </div>
+    `,
+    (body) => {
+      body.querySelector('#btn-live-copy')?.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(url);
+          showToast('Link copiado!', 'green', 2500);
+        } catch {
+          const input = body.querySelector('#live-share-url');
+          input.select();
+          document.execCommand?.('copy');
+          showToast('Link selecionado. Copie e envie para quem vai acompanhar.', 'blue');
+        }
+      });
+      const nativeBtn = body.querySelector('#btn-live-native');
+      if (!navigator.share) nativeBtn.classList.add('hidden');
+      nativeBtn?.addEventListener('click', () => {
+        navigator.share({ title: 'Viagem de moto ao vivo', text: shareText, url }).catch(() => {});
+      });
+      body.querySelectorAll('[data-live-status]').forEach((btn) => {
+        btn.addEventListener('click', () => setLiveQuickStatus(btn.dataset.liveStatus));
+      });
+      body.querySelector('#btn-live-send-now')?.addEventListener('click', async () => {
+        if (appState.simEnabled) {
+          showToast('Desative o Modo de Simulação para enviar sua posição real.', 'amber');
+          return;
+        }
+        await geoManager?.getCurrentPositionOnce(6000);
+        liveShare.clearBackoff();
+        pumpLiveShare(getComputedSnapshot(), { force: true });
+        showToast('Enviando sua posição…', 'blue', 2000);
+      });
+      body.querySelector('#btn-live-stop')?.addEventListener('click', async () => {
+        if (!window.confirm('Parar de compartilhar? O link atual deixa de funcionar para quem acompanha.')) return;
+        await liveShare.stop();
+        closeModal();
+        renderAll();
+        showToast('Compartilhamento encerrado.', 'blue');
+      });
+    }
+  );
 }
 
 /* ---------------- Modals & Actions ---------------- */
@@ -2774,6 +3053,7 @@ function bindStaticEvents() {
 
   document.getElementById('btn-open-help')?.addEventListener('click', () => openHelpModal(0));
   document.getElementById('btn-open-settings')?.addEventListener('click', openSettingsModal);
+  document.getElementById('btn-open-share')?.addEventListener('click', openLiveShareModal);
   document.getElementById('btn-theme-toggle')?.addEventListener('click', () => {
     applyTheme(appState.config.theme === 'dark' ? 'light' : 'dark');
   });
@@ -2875,7 +3155,14 @@ function bindStaticEvents() {
     else handleCompleteTrip();
   });
 
-  window.addEventListener('online', updateConnectivityBadge);
+  window.addEventListener('online', () => {
+    updateConnectivityBadge();
+    // Signal is back: send the latest position and anything logged offline right away.
+    if (liveShare?.isActive()) {
+      liveShare.clearBackoff();
+      pumpLiveShare(getComputedSnapshot(), { force: true });
+    }
+  });
   window.addEventListener('offline', updateConnectivityBadge);
   window.addEventListener('pageshow', () => {
     if (tripManager?.getState()?.status === TRIP_STATUS.IN_PROGRESS && !appState.simEnabled) {
@@ -2958,6 +3245,13 @@ async function boot() {
       }
     });
     appState.gpsPermissionState = await geoManager.checkPermission();
+
+    liveShare = new LiveShareManager({
+      onChange: () => {
+        renderLiveShareButton();
+        refreshLiveShareModalStatus();
+      }
+    });
 
     simController = new SimulationController({
       onSimulatedFix: handleIncomingFix
