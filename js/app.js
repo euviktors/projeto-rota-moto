@@ -1679,7 +1679,7 @@ function openLiveShareModal() {
         </button>
         <div class="banner banner-amber">
           <i data-lucide="smartphone"></i>
-          <span>Para a posição atualizar, mantenha o FZ15 Trip <strong>aberto na tela</strong>. O iPhone pausa o GPS de apps web em segundo plano (por exemplo, com o Apple Maps na frente). Sem sinal, o envio volta sozinho quando a internet voltar.</span>
+          <span>Para a posição atualizar, mantenha o FZ15 Trip <strong>aberto na tela</strong>. Se você fechar o app ou trocar para outro (Apple Maps, WhatsApp…), o celular pausa o GPS e quem acompanha vê <strong>"app fechado"</strong> com sua última posição. Ao abrir de novo, volta a atualizar sozinho. Sem sinal, o envio volta quando a internet voltar.</span>
         </div>
         <p class="text-muted" style="font-size:0.74rem;margin:0;">
           Privacidade: os dados são criptografados no seu celular antes de sair. Os servidores públicos de entrega (HiveMQ e EMQX) só veem o conteúdo cifrado, e só quem tem o link consegue ler. Ao parar de compartilhar, o link deixa de mostrar sua posição.
@@ -3180,12 +3180,22 @@ function bindStaticEvents() {
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') resumeLiveShare();
+    else pauseLiveShare();
   });
+  window.addEventListener('pagehide', pauseLiveShare);
+}
+
+/** App closed or sent to the background: the browser stops the GPS, so followers see "app fechado". */
+function pauseLiveShare() {
+  if (!liveShare?.isActive() || appState.simEnabled) return;
+  liveShare.setAway(true);
 }
 
 /** Back in the app (e.g. after Apple Maps): reconnect and send the real position right away. */
 function resumeLiveShare() {
   if (!liveShare?.isActive() || appState.simEnabled) return;
+  if (document.visibilityState === 'hidden') return;
+  liveShare.setAway(false);
   ensureLiveShareTracking();
   liveShare.clearBackoff();
   liveShare.getRelay()?.ensureConnected?.();

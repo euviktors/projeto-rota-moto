@@ -263,6 +263,17 @@ function presenceOffline() {
   return vals.length > 0 && vals.every((v) => v.on === false);
 }
 
+/** Why the rider went quiet: 'away' = closed the app / switched apps, 'signal' = no internet. */
+function offlineReason() {
+  const vals = Object.values(state.presence);
+  return vals.length > 0 && vals.some((v) => v.bg) && vals.every((v) => v.on === false || v.bg) ? 'away' : 'signal';
+}
+
+/** false, 'signal' or 'away'. */
+function riderOfflineKind(now = Date.now()) {
+  return isRiderOffline(now) ? offlineReason() : false;
+}
+
 /**
  * Rider without signal: the broker said so (and nothing arrived in the last 30 s), or no
  * update for longer than two heartbeats. Uses the time updates *arrived* here, so a wrong
@@ -283,16 +294,17 @@ function iconHtml(name, size) {
 }
 
 function riderIcon(p, offline) {
+  const away = offline === 'away';
   const c = copyFor(p.st);
   const name = firstName(p);
   const flip = Number.isFinite(p.hdg) && p.hdg > 180 && p.hdg < 360 ? ' is-west' : '';
   const statusBadge =
     offline
-      ? '<span class="lv-moto-status tone-slate"><i data-lucide="wifi-off" width="12" height="12"></i></span>'
+      ? `<span class="lv-moto-status tone-slate"><i data-lucide="${away ? 'eye-off' : 'wifi-off'}" width="12" height="12"></i></span>`
       : p.st !== SHARE_STATUS.MOVING && p.st !== SHARE_STATUS.WAITING
         ? `<span class="lv-moto-status tone-${c.tone}"><i data-lucide="${c.icon}" width="12" height="12"></i></span>`
         : '';
-  const label = name ? `<span class="lv-rider-label">${escapeHtml(name)}${offline ? ' • sem sinal' : ''}</span>` : '';
+  const label = name ? `<span class="lv-rider-label">${escapeHtml(name)}${offline ? (away ? ' • app fechado' : ' • sem sinal') : ''}</span>` : '';
   return L.divIcon({
     className: '',
     html: `<div class="lv-moto tone-${offline ? 'slate' : c.tone}${offline ? ' is-offline' : ''}${flip}">
@@ -310,11 +322,11 @@ function updateRiderMarker() {
   if (!p || !Number.isFinite(p.lat)) return;
   const ll = [p.lat, p.lon];
   if (!state.riderMarker) {
-    state.riderMarker = L.marker(ll, { icon: riderIcon(p, isRiderOffline()), zIndexOffset: 1000 }).addTo(state.map);
+    state.riderMarker = L.marker(ll, { icon: riderIcon(p, riderOfflineKind()), zIndexOffset: 1000 }).addTo(state.map);
     state.riderMarker.on('click', () => state.last && openEvent(eventFromPayload(state.last), { manual: true }));
   } else {
     state.riderMarker.setLatLng(ll);
-    state.riderMarker.setIcon(riderIcon(p, isRiderOffline()));
+    state.riderMarker.setIcon(riderIcon(p, riderOfflineKind()));
   }
   refreshIcons();
 
@@ -465,14 +477,15 @@ function renderCard() {
 
   const liveEl = $('lv-live');
   const lastAt = p ? state.lastSeenAt || p.t : null;
-  const stale = isRiderOffline(now);
+  const stale = riderOfflineKind(now);
+  const away = stale === 'away';
   liveEl.classList.toggle('is-stale', Boolean(stale));
   liveEl.classList.toggle('is-ended', state.ended || p?.st === SHARE_STATUS.COMPLETED);
   liveEl.classList.toggle('is-offline', state.connectedCount === 0 && !state.ended);
   if (state.ended) $('lv-live-text').textContent = 'Compartilhamento encerrado';
   else if (state.connectedCount === 0) $('lv-live-text').textContent = p ? `Reconectando… • atualizado ${fmtAgo(lastAt, now)}` : 'Conectando…';
   else if (!p) $('lv-live-text').textContent = 'Aguardando a primeira atualização';
-  else if (stale) $('lv-live-text').textContent = `Sem sinal • última posição ${fmtAgo(lastAt, now)}`;
+  else if (stale) $('lv-live-text').textContent = `${away ? 'App fechado' : 'Sem sinal'} • última posição ${fmtAgo(lastAt, now)}`;
   else $('lv-live-text').textContent = `Ao vivo • atualizado ${fmtAgo(lastAt, now)}`;
 
   if (!p) return;
@@ -506,16 +519,26 @@ function renderCard() {
   const who = firstName(p);
   if (stale) {
     const where = placeLine(p);
-    $('lv-stale-title').textContent = `${who || 'O piloto'} está sem sinal de internet`;
+    $('lv-stale-title').textContent = away
+      ? `${who || 'O piloto'} saiu do app da viagem`
+      : `${who || 'O piloto'} está sem sinal de internet`;
     $('lv-stale-text').textContent =
+      (away ? 'Com o app fechado ou em segundo plano, o celular não envia a localização. ' : '') +
       `Mostrando a última posição conhecida${where ? ` (${where})` : ''}, enviada às ${fmtClock(lastAt)}` +
       `${now - lastAt >= 60000 ? ` (${fmtAgo(lastAt, now)})` : ''}. ` +
-      'Assim que o sinal voltar, a gente te atualiza automaticamente.';
+      (away
+        ? 'Assim que o app for aberto de novo, a gente te atualiza automaticamente.'
+        : 'Assim que o sinal voltar, a gente te atualiza automaticamente.');
+    const icon = staleRow.querySelector('.lv-offline-icon');
+    if (icon && icon.dataset.kind !== stale) {
+      icon.dataset.kind = stale;
+      icon.innerHTML = `<i data-lucide="${away ? 'eye-off' : 'wifi-off'}" width="18" height="18"></i>`;
+    }
   }
   if (state.riderMarker && Number.isFinite(p.lat)) state.riderMarker.setIcon(riderIcon(p, stale));
   checkOfflineTransition(stale, who);
 
-  document.title = `${stale ? 'Sem sinal' : c.short}${who ? ` — ${who}` : ''} | Viagem ao vivo`;
+  document.title = `${stale ? (away ? 'App fechado' : 'Sem sinal') : c.short}${who ? ` — ${who}` : ''} | Viagem ao vivo`;
   refreshIcons();
 }
 
@@ -524,9 +547,15 @@ function checkOfflineTransition(offline, who) {
   const prev = state.wasOffline;
   state.wasOffline = offline;
   if (!state.initialShown || prev === null || prev === offline) return;
-  if (offline) {
+  if (offline === 'away') {
+    toast(`${who || 'O piloto'} saiu do app da viagem. Quando ele abrir de novo, a gente te atualiza.`, 'amber', 9000);
+    notify('App fechado', `${who || 'O piloto'} saiu do app. Mostrando a última posição conhecida.`);
+  } else if (offline) {
     toast(`${who || 'O piloto'} está sem sinal de internet. Assim que o sinal voltar, a gente te atualiza.`, 'amber', 9000);
     notify('Sem sinal de internet', `${who || 'O piloto'} ficou sem sinal. Mostrando a última posição conhecida.`);
+  } else if (prev === 'away') {
+    toast(`${who || 'O piloto'} voltou ao app! Posição atualizada.`, 'green', 6000);
+    notify('De volta ao app', 'A posição foi atualizada.');
   } else {
     toast('O sinal voltou! Posição atualizada.', 'green', 6000);
     notify('O sinal voltou', 'A posição foi atualizada.');
@@ -747,7 +776,10 @@ async function handlePresence(url, payloadText) {
     const prev = state.presence[url];
     // A late "offline" (or "online") from an older connection than the one we know: ignore it.
     if (prev && ct < prev.ct) return;
-    state.presence[url] = { on: Boolean(msg.on), ct };
+    // App closed: the connection then times out and the broker sends its "offline" will for the
+    // same connection — that still means "app fechado", not "sem sinal".
+    const bg = Boolean(msg.bg) || (!msg.on && prev?.bg && ct === prev.ct);
+    state.presence[url] = { on: Boolean(msg.on), ct, bg };
   }
   if (state.last) renderCard();
 }

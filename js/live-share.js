@@ -444,7 +444,7 @@ function formatCityLabel(addr = {}) {
  * message to all of them (success if at least one confirms).
  *
  * Presence: each connection registers a "last will" saying "offline" on `<topic>/p`, then
- * publishes "online" there. If the phone loses signal (or the app is killed), the broker
+ * publishes "online" there (or "away", bg: true, while the app is closed / in the background). If the phone loses signal (or the app is killed), the broker
  * notices the missing keep-alive within ~45 s and publishes the "offline" will by itself, so
  * followers learn about it even though the phone can't send anything.
  */
@@ -454,6 +454,7 @@ export class MqttRelay {
     this.makePresence = makePresence;
     this.onStatus = onStatus;
     this.closed = false;
+    this.away = false;
     this.timer = null;
     this.connecting = new Map();
     this.clients = brokers.map((url) => new ClientImpl(url, { onClose: () => this.handleClientClose() }));
@@ -485,9 +486,15 @@ export class MqttRelay {
       const will = withPresence
         ? { topic: this.presenceTopic, payload: await this.makePresence(false, ct), retain: true }
         : null;
+      // Prepared ahead of time: when the app is closed there is no time left to encrypt.
+      const awayPayload = withPresence ? await this.makePresence(false, ct, { bg: true }) : null;
       await c.connect({ will });
       c.presenceCt = ct;
-      if (withPresence) await this.announceOnline(c);
+      c.awayPayload = awayPayload;
+      if (withPresence) {
+        if (this.away) this.sendAway(c);
+        else await this.announceOnline(c);
+      }
       this.onStatus();
     })().finally(() => this.connecting.delete(c));
     this.connecting.set(c, p);
@@ -495,9 +502,33 @@ export class MqttRelay {
   }
 
   async announceOnline(c) {
-    if (!c.connected || !this.presenceTopic || !this.makePresence) return;
+    if (!c.connected || !this.presenceTopic || !this.makePresence || this.away) return;
     await c.publish(this.presenceTopic, await this.makePresence(true, c.presenceCt), { retain: true, qos: 1 });
     c.presenceAnnouncedAt = Date.now();
+  }
+
+  sendAway(c) {
+    if (!c.connected || !this.presenceTopic || !c.awayPayload) return;
+    c.publish(this.presenceTopic, c.awayPayload, { retain: true, qos: 1 }).catch(() => {});
+    c.presenceAnnouncedAt = 0;
+  }
+
+  /**
+   * The rider closed the app or switched to another one: the browser stops the GPS and the
+   * timers, so followers are told "app fechado" (not "sem sinal"). Synchronous on purpose —
+   * it runs while the page is being hidden.
+   */
+  setAway(away) {
+    if (this.closed) return;
+    this.away = Boolean(away);
+    if (this.away) {
+      this.clients.forEach((c) => this.sendAway(c));
+    } else {
+      this.clients.forEach((c) => {
+        c.presenceAnnouncedAt = 0;
+      });
+      this.ensureConnected();
+    }
   }
 
   ensureConnected() {
@@ -506,7 +537,7 @@ export class MqttRelay {
       this.clients.map(async (c) => {
         if (c.connected) {
           // Re-announce "online" every minute: overwrites any stale "offline" left by an old connection.
-          if (Date.now() - (c.presenceAnnouncedAt || 0) > 60000) await this.announceOnline(c);
+          if (!this.away && Date.now() - (c.presenceAnnouncedAt || 0) > 60000) await this.announceOnline(c);
           return;
         }
         await this.connectClient(c);
@@ -577,9 +608,11 @@ export class LiveShareManager {
       const { key, topic } = this.session;
       this.relay = new MqttRelay(this.settings.brokers, {
         presenceTopic: shareTopicPath(topic, this.settings) + LIVE_SHARE_PRESENCE_SUFFIX,
-        makePresence: (online, ct = Date.now()) => encryptPayload({ v: 1, k: 'p', on: online, ct, t: Date.now() }, key),
+        makePresence: (online, ct = Date.now(), extra = {}) =>
+          encryptPayload({ v: 1, k: 'p', on: online, ct, t: Date.now(), ...extra }, key),
         onStatus: () => this.onChange()
       });
+      if (this.away) this.relay.away = true;
     }
     this.relay?.start?.();
     return this.relay;
@@ -635,6 +668,13 @@ export class LiveShareManager {
     this.getRelay();
     this.onChange();
     return this.session;
+  }
+
+  /** App hidden/closed (true) or back on screen (false): tells followers via presence. */
+  setAway(away) {
+    this.away = Boolean(away);
+    if (!this.session) return;
+    this.relay?.setAway?.(away);
   }
 
   setManualStop(reasonId) {

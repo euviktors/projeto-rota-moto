@@ -155,12 +155,13 @@ O nome do posto ou do restaurante aparece quando você está a até ~350 m de um
 - **Criptografia de ponta a ponta (AES-GCM):** a chave fica só no `#fragmento` do link, que o navegador nunca envia a servidor nenhum. Os servidores só veem conteúdo cifrado.
 - **Frequência:** em movimento, uma atualização a cada ~45 s (depois de andar 150 m). Parado, uma a cada 2 min. Mudanças de status são enviadas na hora.
 - **Sem sinal de internet:** o app mantém a conexão com os servidores aberta e registra um "último desejo" (*last will* do MQTT). Se o celular perder o sinal, o próprio servidor percebe em até ~45 s e avisa quem acompanha: aparece **"Russo está sem sinal de internet. Assim que o sinal voltar, a gente te atualiza"**, com a última posição conhecida e a moto apagada no mapa. Enquanto isso, o app continua gravando o trajeto e as paradas (com o horário real) e tenta enviar pelo menos uma vez por minuto, ou na hora em que o sinal voltar. Quando reconecta, quem acompanha recebe "O sinal voltou!", o trajeto completo e as paradas feitas sem sinal.
+- **App fechado ou em segundo plano:** ao fechar o FZ15 Trip ou trocar de app, o celular avisa quem acompanha antes de pausar. Aparece **"Russo saiu do app da viagem"** com a última posição, e não "sem sinal". Ao abrir o app de novo, a posição volta a atualizar sozinha e quem acompanha recebe "Russo voltou ao app!".
 - **Cidade:** obtida pelo Nominatim (OpenStreetMap). Sem internet, usa a cidade mais próxima do roteiro ("Perto de X").
 - **Parar de compartilhar** encerra o link: quem acompanha vê "Compartilhamento encerrado" e a posição deixa de aparecer.
 - Posições do **Modo de Simulação nunca são compartilhadas**.
 
 **Limitações:**
-- Para a posição atualizar, o FZ15 Trip precisa estar **aberto na tela**. O iOS pausa o GPS de apps web em segundo plano (por exemplo, com o Apple Maps na frente).
+- Para a posição atualizar, o FZ15 Trip precisa estar **aberto na tela**. Navegadores (iOS e Android) pausam o GPS de apps web fechados ou em segundo plano (por exemplo, com o Apple Maps na frente). Enviar a localização com o app fechado exigiria um app nativo.
 - Os servidores MQTT públicos são gratuitos e sem garantia de disponibilidade. Por isso são usados dois ao mesmo tempo.
 - *(O ntfy.sh foi a primeira opção, mas desde 16/12/2026 ele bloqueia envios feitos por páginas web.)*
 

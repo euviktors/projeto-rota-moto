@@ -1004,3 +1004,40 @@ test('Live share: relay registers an encrypted "offline" last will and announces
   // Clean goodbye clears the presence flag (empty retained message).
   assert.ok(made.every((c) => c.published.some((p) => p.topic === 'fz15trip/v1/x/p' && p.payload === '')));
 });
+
+test('Live share: closing the app announces "app fechado" (bg) and reopening announces "online"', async () => {
+  const made = [];
+  class FakeClient {
+    constructor(url) { this.url = url; this.connected = false; this.published = []; made.push(this); }
+    async connect({ will }) { this.will = will; this.connected = true; }
+    publish(topic, payload, opts) { this.published.push({ topic, payload, opts }); return Promise.resolve(); }
+    close() { this.connected = false; }
+  }
+  const key = generateShareKey();
+  const relay = new MqttRelay(['wss://a'], {
+    ClientImpl: FakeClient,
+    presenceTopic: 'fz15trip/v1/x/p',
+    makePresence: (on, ct, extra = {}) => encryptPayload({ v: 1, k: 'p', on, ct, t: 1, ...extra }, key)
+  });
+  await relay.publish('fz15trip/v1/x', 'e1.state');
+  const c = made[0];
+  const willCt = (await decryptPayload(c.will.payload, key)).ct;
+  const before = c.published.length;
+
+  relay.setAway(true); // synchronous: runs while the page is being hidden
+  assert.equal(c.published.length, before + 1);
+  const away = await decryptPayload(c.published.at(-1).payload, key);
+  assert.equal(away.on, false);
+  assert.equal(away.bg, true);
+  assert.equal(away.ct, willCt);
+  // While away, the periodic check must not flip it back to "online".
+  await relay.ensureConnected();
+  assert.equal(c.published.length, before + 1);
+
+  relay.setAway(false);
+  await relay.ensureConnected();
+  const back = await decryptPayload(c.published.at(-1).payload, key);
+  assert.equal(back.on, true);
+  assert.ok(!back.bg);
+  await relay.close();
+});
