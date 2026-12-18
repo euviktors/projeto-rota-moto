@@ -479,22 +479,39 @@ export class MqttRelay {
     if (this.connecting.has(c)) return this.connecting.get(c);
     const p = (async () => {
       const withPresence = Boolean(this.presenceTopic && this.makePresence);
+      // Every connection is stamped with its start time: a late "offline" will from an
+      // older, already-replaced connection can then be recognised and ignored by viewers.
+      const ct = Date.now();
       const will = withPresence
-        ? { topic: this.presenceTopic, payload: await this.makePresence(false), retain: true }
+        ? { topic: this.presenceTopic, payload: await this.makePresence(false, ct), retain: true }
         : null;
       await c.connect({ will });
-      if (withPresence) {
-        await c.publish(this.presenceTopic, await this.makePresence(true), { retain: true, qos: 1 });
-      }
+      c.presenceCt = ct;
+      if (withPresence) await this.announceOnline(c);
       this.onStatus();
     })().finally(() => this.connecting.delete(c));
     this.connecting.set(c, p);
     return p;
   }
 
+  async announceOnline(c) {
+    if (!c.connected || !this.presenceTopic || !this.makePresence) return;
+    await c.publish(this.presenceTopic, await this.makePresence(true, c.presenceCt), { retain: true, qos: 1 });
+    c.presenceAnnouncedAt = Date.now();
+  }
+
   ensureConnected() {
     if (this.closed) return Promise.resolve([]);
-    return Promise.allSettled(this.clients.map((c) => this.connectClient(c)));
+    return Promise.allSettled(
+      this.clients.map(async (c) => {
+        if (c.connected) {
+          // Re-announce "online" every minute: overwrites any stale "offline" left by an old connection.
+          if (Date.now() - (c.presenceAnnouncedAt || 0) > 60000) await this.announceOnline(c);
+          return;
+        }
+        await this.connectClient(c);
+      })
+    );
   }
 
   handleClientClose() {
@@ -560,7 +577,7 @@ export class LiveShareManager {
       const { key, topic } = this.session;
       this.relay = new MqttRelay(this.settings.brokers, {
         presenceTopic: shareTopicPath(topic, this.settings) + LIVE_SHARE_PRESENCE_SUFFIX,
-        makePresence: (online) => encryptPayload({ v: 1, k: 'p', on: online, t: Date.now() }, key),
+        makePresence: (online, ct = Date.now()) => encryptPayload({ v: 1, k: 'p', on: online, ct, t: Date.now() }, key),
         onStatus: () => this.onChange()
       });
     }

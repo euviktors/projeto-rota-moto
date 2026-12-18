@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'fz15-roadtrip-v20';
+const CACHE_VERSION = 'fz15-roadtrip-v21';
 const APP_SHELL = [
   './',
   './index.html',

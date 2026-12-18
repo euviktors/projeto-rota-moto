@@ -985,7 +985,7 @@ test('Live share: relay registers an encrypted "offline" last will and announces
   const relay = new MqttRelay(['wss://a', 'wss://b'], {
     ClientImpl: FakeClient,
     presenceTopic: 'fz15trip/v1/x/p',
-    makePresence: (on) => encryptPayload({ v: 1, k: 'p', on, t: 1 }, key)
+    makePresence: (on, ct) => encryptPayload({ v: 1, k: 'p', on, ct, t: 1 }, key)
   });
   assert.equal(await relay.publish('fz15trip/v1/x', 'e1.state'), 2);
   for (const c of made) {
@@ -993,6 +993,11 @@ test('Live share: relay registers an encrypted "offline" last will and announces
     assert.equal(c.will.retain, true);
     assert.equal((await decryptPayload(c.will.payload, key)).on, false);
     assert.equal((await decryptPayload(c.published[0].payload, key)).on, true);
+    // Will and "online" carry the same connection start time, so viewers can tell a late
+    // "offline" from an older, replaced connection apart and ignore it.
+    const willCt = (await decryptPayload(c.will.payload, key)).ct;
+    assert.ok(Number.isFinite(willCt));
+    assert.equal((await decryptPayload(c.published[0].payload, key)).ct, willCt);
     assert.deepEqual(c.published[1], { topic: 'fz15trip/v1/x', payload: 'e1.state', opts: { retain: true, qos: 1 } });
   }
   await relay.close();

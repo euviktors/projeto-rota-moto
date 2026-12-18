@@ -1575,6 +1575,13 @@ function pumpLiveShare(snap, { force = false } = {}) {
   );
 }
 
+/** While sharing, keep the GPS on even before "Iniciar viagem" so followers see where you are. */
+function ensureLiveShareTracking() {
+  if (!liveShare?.isActive() || appState.simEnabled) return;
+  geoManager?.start();
+  if (appState.config.wakeLockEnabled) geoManager?.requestWakeLock();
+}
+
 function renderLiveShareButton() {
   const btn = document.getElementById('btn-open-share');
   if (!btn || !liveShare) return;
@@ -1685,9 +1692,7 @@ function openLiveShareModal() {
           const name = body.querySelector('#live-share-name').value.trim();
           localStorage.setItem(LIVE_SHARE_NAME_KEY, name);
           liveShare.start({ riderName: name });
-          if (!tripManager.getState().lastFix && !appState.simEnabled) {
-            geoManager?.getCurrentPositionOnce(7000);
-          }
+          ensureLiveShareTracking();
           renderAll();
           showToast('Compartilhamento ao vivo ativado! Envie o link para quem vai acompanhar.', 'green');
           openLiveShareModal();
@@ -1791,6 +1796,8 @@ function openLiveShareModal() {
       body.querySelector('#btn-live-stop')?.addEventListener('click', async () => {
         if (!window.confirm('Parar de compartilhar? O link atual deixa de funcionar para quem acompanha.')) return;
         await liveShare.stop();
+        const st = tripManager.getState().status;
+        if (st !== TRIP_STATUS.IN_PROGRESS && st !== TRIP_STATUS.PAUSED) geoManager?.stop();
         closeModal();
         renderAll();
         showToast('Compartilhamento encerrado.', 'blue');
@@ -3169,7 +3176,21 @@ function bindStaticEvents() {
       geoManager?.getCurrentPositionOnce(4000);
     }
     updateConnectivityBadge();
+    resumeLiveShare();
   });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') resumeLiveShare();
+  });
+}
+
+/** Back in the app (e.g. after Apple Maps): reconnect and send the real position right away. */
+function resumeLiveShare() {
+  if (!liveShare?.isActive() || appState.simEnabled) return;
+  ensureLiveShareTracking();
+  liveShare.clearBackoff();
+  liveShare.getRelay()?.ensureConnected?.();
+  pumpLiveShare(getComputedSnapshot(), { force: true });
+  geoManager?.getCurrentPositionOnce(5000);
 }
 
 async function registerServiceWorker() {
@@ -3266,6 +3287,8 @@ async function boot() {
     // Resume GPS automatically if reloading an active trip, or pull initial location when already granted
     if (tripManager.getState().status === TRIP_STATUS.IN_PROGRESS) {
       startTrackingServices();
+    } else if (liveShare.isActive() && !appState.simEnabled) {
+      ensureLiveShareTracking();
     } else if (appState.gpsPermissionState === 'granted' && !appState.simEnabled) {
       geoManager?.getCurrentPositionOnce(6000);
     }
@@ -3276,6 +3299,10 @@ async function boot() {
         tripManager.tickTimers();
         storage.saveTripState(tripManager.getState());
         renderAll();
+      } else if (liveShare?.isActive()) {
+        // Sharing before "Iniciar viagem" (or after finishing): keep the heartbeat going,
+        // otherwise followers would see "sem sinal" after a few minutes.
+        pumpLiveShare(getComputedSnapshot());
       }
     }, 5000);
 

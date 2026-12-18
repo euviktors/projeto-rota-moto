@@ -43,6 +43,7 @@ const state = {
   clients: [],
   connectedCount: 0,
   presence: {},
+  lastSeenAt: 0,
   wasOffline: null,
   currentEvent: null
 };
@@ -259,15 +260,20 @@ function setFollow(on) {
 /** All brokers that know the rider's presence say "offline" (their phone lost signal). */
 function presenceOffline() {
   const vals = Object.values(state.presence);
-  return vals.length > 0 && vals.every((v) => v === false);
+  return vals.length > 0 && vals.every((v) => v.on === false);
 }
 
-/** Rider without signal: the broker said so, or no update for longer than a heartbeat. */
+/**
+ * Rider without signal: the broker said so (and nothing arrived in the last 30 s), or no
+ * update for longer than two heartbeats. Uses the time updates *arrived* here, so a wrong
+ * clock on the rider's phone can't fake "sem sinal".
+ */
 function isRiderOffline(now = Date.now()) {
   const p = state.last;
   if (!p || state.ended || p.st === SHARE_STATUS.COMPLETED) return false;
   if (state.connectedCount === 0) return false; // it's this device that is offline, not the rider
-  return presenceOffline() || now - p.t > STALE_MS;
+  const silentFor = now - (state.lastSeenAt || p.t);
+  return (presenceOffline() && silentFor > 30000) || silentFor > STALE_MS;
 }
 
 /** Lucide icon, or the motorcycle drawing for 'moto' (Lucide only has a bicycle). */
@@ -458,7 +464,7 @@ function renderCard() {
   if (p?.n) $('lv-name').textContent = p.n;
 
   const liveEl = $('lv-live');
-  const lastAt = p?.t || null;
+  const lastAt = p ? state.lastSeenAt || p.t : null;
   const stale = isRiderOffline(now);
   liveEl.classList.toggle('is-stale', Boolean(stale));
   liveEl.classList.toggle('is-ended', state.ended || p?.st === SHARE_STATUS.COMPLETED);
@@ -707,7 +713,12 @@ function render() {
 async function handleMessage(payloadText, { retain }) {
   const p = await decryptPayload(payloadText, state.share.key);
   if (!p) return;
+  const before = state.lastT;
   applyPayload(p, { live: !retain && state.initialShown });
+  if (state.lastT !== before) {
+    // When it arrived here (live), or when it was sent (stored state from before we opened).
+    state.lastSeenAt = retain ? Math.min(Date.now(), p.t) : Date.now();
+  }
   render();
   showInitialState();
 }
@@ -732,7 +743,11 @@ async function handlePresence(url, payloadText) {
   } else {
     const msg = await decryptPayload(payloadText, state.share.key);
     if (!msg || msg.k !== 'p') return;
-    state.presence[url] = Boolean(msg.on);
+    const ct = Number.isFinite(msg.ct) ? msg.ct : msg.t || 0;
+    const prev = state.presence[url];
+    // A late "offline" (or "online") from an older connection than the one we know: ignore it.
+    if (prev && ct < prev.ct) return;
+    state.presence[url] = { on: Boolean(msg.on), ct };
   }
   if (state.last) renderCard();
 }
